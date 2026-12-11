@@ -1,8 +1,66 @@
 # Sparse matrix intake
 
-Read a blocking binary Matrix Market stream in the integer coordinate general or symmetric profile. Symmetric files supply the lower triangle. Duplicate contributions add exactly, zero sums disappear, and `multiply()` computes an exact integer matrix/vector product. The reader caps dimensions, entry count and line length. Optional comment lines are accepted before dimensions, and no data may follow the declared coordinate records.
+Read integer-coordinate sparse matrix streams in two wire formats and compute
+exact integer matrix/vector products. Duplicate contributions add with
+arbitrary-precision integers, zero sums disappear from storage, and only
+sequential `read(n)` / `readline(limit)` access is ever required.
 
-Python 3.11 standard library. The original synthetic example contains duplicate coordinates and returns `[6, 2, 12]`; an incorrect triangular entry is rejected.
+## Formats
+
+* **ASCII Matrix Market** — the `coordinate integer` profile, `general` or
+  `symmetric` (lower triangle). A single ASCII stream is capped at 100000
+  records, 65536 rows/columns and 512-byte lines. Optional comment lines are
+  accepted before the dimension line and no data may follow the declared
+  records.
+* **MMB1 binary frames** — streams beginning with the `MMB1` magic are a
+  concatenation of frames. Each frame is a 21-byte big-endian header
+  (`magic, flags, rows, cols, record_count, payload_len`), a varint payload
+  and a 4-byte CRC32 trailer over the header and payload.
+  - flag `0x01` marks a symmetric (square, lower-triangle) frame; flag `0x02`
+    selects cursor-delta coordinates instead of absolute ones; all other flag
+    bits must be zero;
+  - payloads use 7-bit-continuation `uvarint` (minimal encoding, up to 10
+    bytes) and ZigZag `svarint`; absolute records are
+    `(row: uvarint, col: uvarint, value: svarint)`, delta records are three
+    `svarint`s applied to a per-frame cursor starting at `(1, 1)`;
+  - frame bounds: dimensions in `[1, 65536]`, at most 250000 records and a
+    payload of at most 4194304 bytes; the declared records must consume the
+    payload exactly, coordinates must stay in range and symmetric frames must
+    stay in the lower triangle;
+  - `matrix.read` accepts one or more frames with identical dimensions; any
+    malformed frame, CRC mismatch, dimension change or trailing byte raises
+    `MatrixError`.
+
+## API
+
+* `matrix.read(source)` — parse an ASCII stream or an MMB1 frame stream and
+  return a `Matrix(rows, cols, entries)` with zero-sum coordinates removed.
+* `Matrix.multiply(vector)` — exact integer product; the vector must be a
+  list of strict `int`s of length `cols`.
+* `MatrixSession(rows, cols, *, symmetric=False)` — a long-running accumulator.
+  - `ingest(source)` atomically merges one ASCII stream (returns `1`) or a
+    sequence of MMB1 frames (returns the number of frames applied). A rejected
+    stream or frame raises `MatrixError` with no side effect; previously
+    applied frames survive and ingestion can continue. There is no 100000
+    record cap across calls, and stored values are arbitrary-precision.
+  - `solve(vector, *, max_stored_terms=None)` validates the vector like
+    `multiply`; when a quota is given it is checked against the minimal
+    canonical term count (lower-triangle nonzero terms while the effective
+    square matrix is exactly symmetric, otherwise every nonzero coordinate).
+  - `export(max_bytes, *, allow_binary=True)` builds the canonical candidates
+    for every legal profile (`general`, plus lower-triangle `symmetric` when
+    the effective matrix is symmetric). Records are ordered by 1-based
+    `(row, col)`; values outside the signed 64-bit range are split into
+    same-sign extreme records plus at most one remainder. ASCII candidates
+    exist only when the record count is at most 100000; binary candidates use
+    absolute or delta MMB1 frames sealed before exceeding 250000 records or
+    4194304 payload bytes. The shortest candidate fitting `max_bytes` is
+    returned and always round-trips through `matrix.read`; otherwise
+    `MatrixError` is raised.
+
+Python 3.11 standard library. The original synthetic example contains
+duplicate coordinates and returns `[6, 2, 12]`; an incorrect triangular entry
+is rejected.
 
 ```sh
 python3 -B -m unittest -v
