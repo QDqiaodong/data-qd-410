@@ -57,6 +57,45 @@ sequential `read(n)` / `readline(limit)` access is ever required.
     4194304 payload bytes. The shortest candidate fitting `max_bytes` is
     returned and always round-trips through `matrix.read`; otherwise
     `MatrixError` is raised.
+* `MatrixStore.open(directory, rows=None, cols=None, *, symmetric=False)` — a
+  durable accumulator rooted at one directory (`str` or `os.PathLike`). The
+  first open of an absent or empty directory requires `rows`/`cols` in
+  `[1, 65536]` as strict `int`s and validates `symmetric`; the configuration
+  is then persisted. Reopening an initialised directory with `rows`/`cols`
+  omitted loads the saved configuration; supplying one requires both and they
+  must match the saved configuration exactly (including `symmetric`).
+  - Every successful `ingest`, `set_entry`, `set_entries`, `snapshot(name)`,
+    `drop_snapshot` and `compact` call is a durable commit: a process that
+    dies without calling `close()` still leaves all committed matrix data and
+    named snapshots recoverable, and the directory stays writable.
+  - `ingest(source)` follows `MatrixSession.ingest`'s stream contract. An
+    ASCII stream commits atomically and returns `1`; an `MMB1` stream commits
+    frame by frame, so a bad or CRC-mismatched frame `k` raises `MatrixError`
+    while frames `1..k-1` are already durable and frame `k` leaves no trace.
+    Recovery discards a torn journal tail (an interrupted commit) and repairs
+    the log so writing can continue.
+  - `snapshot(name=None)` returns an anonymous `MatrixSnapshot` valid only for
+    the current process when `name` is `None`. Otherwise `name` must be an
+    unused `str` of 1..64 `[A-Za-z0-9_-]` characters: the state is registered
+    durably under that name and a handle is returned.
+    `open_snapshot(name)` reopens a registered name (also after a restart),
+    `list_snapshots()` returns live names in registration order and
+    `drop_snapshot(name)` unregisters one durably. A `MatrixSnapshot` exposes
+    `rows`, `cols`, `entries()`, `solve(...)` and `export(...)`, is read-only,
+    and keeps its exact snapshot-time coordinates, symmetry quota and export
+    output after later writes, drops, compaction or `store.close()`. Handles
+    hold an open file descriptor, so many snapshots of a large matrix stay
+    cheap: 32 snapshots of a 200000-entry store grow traced heap memory by far
+    less than 8 MiB. Closing a handle is idempotent; later access raises
+    `MatrixError`.
+  - `compact(*, max_bytes=None)` folds duplicate and cancelled coordinates,
+    releases journal segments no longer needed by the current state or any
+    live named snapshot, and returns the total byte size of all regular files
+    under `directory`. `max_bytes` must be a strict `int >= 0`; if the
+    directory cannot be reduced to it, `MatrixError` is raised and the matrix,
+    snapshots, open handles and reopenability are left untouched.
+  - `close()` is idempotent; afterwards every other method raises
+    `MatrixError`.
 
 Python 3.11 standard library. The original synthetic example contains
 duplicate coordinates and returns `[6, 2, 12]`; an incorrect triangular entry
